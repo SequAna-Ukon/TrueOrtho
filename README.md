@@ -1,58 +1,63 @@
-# TrueOrtho 2.0
-TrueOrtho 2.0 is an expanded Nextflow pipeline for automated, structural- and embedding-aware orthology identification across multiple species. In addition to traditional sequence homology and domain architecture filtering, version 2.0 integrates deep-learning structural embeddings (ESM-2), 3D structural alignment scores (Foldseek), and automated phylogenetic trees (IQ-TREE) into a unified evidence matrix.
+# TrueOrtho 2.1
+TrueOrtho 2.1 is a Nextflow pipeline for the targeted identification and multi-evidence assessment of candidate orthologs of predefined gene families across multiple species. In addition to sequence homology, eggNOG orthology assignment and domain screening, version 2.1 adds Foldseek structural similarity, strict reciprocal-best-hit (RBH) verification, ESM-2 embedding similarity (reported as supporting evidence) and IQ-TREE gene trees (for visualisation) to a per-candidate evidence table. The pipeline is intended for targeted ortholog refinement and validation, not for genome-wide orthogroup inference.
 
-## What's New in Version 2.0?
+## What's New in Version 2.1?
 Compared with TrueOrtho 1.0, this version introduces:
-- Protein embedding similarity using ESM-2
-- Structural similarity scoring using Foldseek
-- Integrated multi-evidence confidence scoring
-- Reciprocal Best Hit (RBH) verification
-- Automatic phylogenetic validation of final orthologs using IQ-TREE
-- Enhanced four-stage orthology filtering workflow
-- Interactive HTML reports with embedded figures, evidence tables, domain annotations, and phylogenetic trees
+- Structural similarity assessment using Foldseek (ProstT5 3Di predictions)
+- Strict reciprocal best hit (RBH) verification within the domain-screened candidate set
+- A within-query confidence score and evidence tiers
+- Protein embedding similarity using ESM-2, reported as supporting evidence only
+- IQ-TREE gene trees for visualisation and validation
+- A four-stage filtering funnel with per-stage counts
+- Interactive HTML reports with embedded figures, evidence tables, domain annotations and phylogenetic trees
 
-## Workflow 
+## Workflow
 
-![TrueOrtho 2.0 Workflow Overview](TruOrtho2_gitWF.png)
-
+![TrueOrtho 2.1 Workflow Overview](TruOrtho2_gitWF.png)
 
 ## Pipeline Stages
 
 ### 1. Homology Search
 **Tool**
 - HMMER (jackhmmer)
-Identifies homologous proteins from the target proteome.
+
+Identifies homologous proteins in the target proteome.
+
 ### 2. Ortholog Assignment
 **Tools**
 - eggNOG-mapper
 - DIAMOND
+
 Assigns candidate orthologs based on orthology annotations and reciprocal best-hit relationships.
+
 ### 3. Domain Conservation
 **Tool**
 - HMMER (hmmscan)
-Validates candidate orthologs by confirming conservation of the expected Pfam/SMART domain architecture.
-### 4. Embedding & Structural Analysis
-**Tools**
-- ESM-2
-- Foldseek
-Evaluates candidate orthologs using complementary structural and sequence-derived evidence, including:
-- Protein embedding similarity (ESM-2)
-- Structural similarity (Foldseek)
-- Integrated confidence scoring
-### 5. Report Generation
-Generates the final evidence report by integrating all available evidence into a comprehensive summary, including:
-- Confidence scores for all candidate orthologs
-- Evidence matrices
-- Filtering funnel statistics
-- ESM-2 vs. Foldseek comparison plots
-- IQ-TREE phylogenies for evolutionary validation of the final orthologs
-- Interactive HTML reports
-- Publication-ready tables and figures
 
+Retains candidates that contain all Pfam/SMART domains of the query (or all domains listed in `target_domain`). Additional domains are permitted and domain order is not evaluated.
+
+### 4. Structural Evaluation
+**Tools**
+- Foldseek (with ProstT5 3Di prediction)
+- ESM-2 (esm2_t6_8M_UR50D)
+
+Each domain-screened candidate is searched against the query with Foldseek. A candidate has **structural support** if it is recovered by the forward search at an E-value of at most 1e-3. Candidates without structural support are labelled `NO_STRUCTURAL_SUPPORT` and are not counted as final structural orthologs.
+
+**Reciprocal best hits** are strict: a candidate is an RBH if it is the highest-scoring forward Foldseek hit of the query and the query is its own highest-scoring reverse hit. Both searches are run against the domain-screened candidate set, not the complete proteome, so RBH status is evaluated within that set only.
+
+ESM-2 cosine similarity between mean-pooled embeddings (sequences truncated at 1,024 residues) is calculated and reported for each candidate. It is **not** used as a filter or in the confidence score. In a null set of random proteins it overlapped the values of retained candidates, so it does not discriminate between orthologs and unrelated proteins.
+
+### 5. Report Generation
+Generates the final evidence report, including:
+- Evidence tier, confidence score, RBH status and Foldseek and ESM-2 values for every candidate
+- Filtering funnel statistics
+- ESM-2 versus Foldseek plots
+- IQ-TREE gene trees annotated with the evidence tier of each candidate
+- An interactive HTML report
 
 ## Prerequisites
 
-TrueOrtho 2.0 requires the following software:
+TrueOrtho 2.1 requires the following software:
 
 - **Nextflow** (≥ 20.07.1)
 - **Docker**, or **Singularity** for dependency management
@@ -110,31 +115,43 @@ query,database,kog_id,target_domain
 | `--threads`    | `10`                                         | Number of CPU threads allocated for parallel execution.                                                              |
 | `--outdir`     | `./results`                                  | Directory where all pipeline outputs and summary reports are written.                                                |
 
-
+---
 
 # Output Interpretation
 
-The TrueOrtho workflow progressively refines candidate proteins through multiple layers of evidence:
+The workflow progressively narrows the candidate set and records the evidence for each candidate:
 
-* **Homology Hits** – All proteins with significant sequence similarity identified by **jackhmmer** or **DIAMOND**.
+* **Homology Hits**: all proteins with significant sequence similarity identified by **jackhmmer** or **DIAMOND**.
 
-* **EggNOG Orthologs** – Candidate orthologs assigned using **eggNOG** annotations, **KOG/COG** information, and **Reciprocal Best Hits (RBH)**.
+* **EggNOG Orthologs**: candidates assigned by **eggNOG** annotations and **KOG/COG** information.
 
-* **Domain-Screened Orthologs** – Candidate orthologs that retain the expected **Pfam/SMART** domain architecture after HMMER validation.
+* **Domain-Screened Orthologs**: candidates that contain all expected **Pfam/SMART** domains after HMMER validation. Candidates may carry additional domains.
 
-* **Final Structural Orthologs** – Domain-validated orthologs further evaluated using **protein embedding similarity (ESM-2)**, **structural similarity (Foldseek)**, and an integrated confidence score. These represent the highest-confidence ortholog predictions.
+* **Final Structural Orthologs**: domain-screened candidates with Foldseek support (E ≤ 1e-3 against the query). The count includes the query sequence itself when its own proteome is among the targets (class `SELF_HIT_QUERY_SPECIES`) and paralogs of the query in that species (`CO_ORTHOLOG_PARALOG`). Counts are at the level of annotated protein sequences, so alternative transcripts of one locus are counted separately. Structural support confirms fold-level similarity to the query. It does not separate orthologs from close paralogs, and agreement with the domain filter should be read as concordance, not as independent validation.
 
-* **Confidence Score** – A composite score integrating reciprocal best-hit support, protein embedding similarity, structural similarity, and domain conservation to prioritize candidate orthologs.
+* **Confidence Score**: `0.6 × Foldseek score + 0.4 × RBH`, where the Foldseek score is the forward bit score divided by the highest forward bit score of the same query, and RBH is 1 for a strict reciprocal best hit and 0 otherwise. Candidates without structural support score 0. Weights are fixed and missing evidence contributes zero. The score is a heuristic ranking, not a probability, and is comparable between candidates of **one query only** because of the per-query normalisation. ESM-2 similarity, domain evidence and phylogeny are not part of the score.
 
-* **Classification** – Each final ortholog is assigned to one of the following confidence categories:
+* **Classification**: each candidate receives one of five labels.
 
-  * **`PRIMARY_TRUE_ORTHOLOG`** – A high-confidence one-to-one ortholog supported by multiple independent lines of evidence, including reciprocal best hits, strong embedding similarity, high structural similarity, and conserved domain architecture. These represent the most reliable ortholog predictions.
-  * **`SECONDARY_TRUE_ORTHOLOG`** – A likely ortholog supported by most evidence sources but with weaker overall support than a primary ortholog (e.g., lower structural similarity, weaker RBH support, or a reduced confidence score). These remain strong candidates but should be interpreted with slightly greater caution.
-  * **`CO_ORTHOLOG`** – An additional ortholog arising from a lineage-specific gene duplication event. Multiple co-orthologs may correspond to a single query protein while retaining substantial sequence, structural, and functional similarity.
+  * **`SELF_HIT_QUERY_SPECIES`**: the query sequence itself, found in its own proteome.
+  * **`PRIMARY_TRUE_ORTHOLOG`**: structural support and a strict RBH, in a species other than the query's own.
+  * **`SECONDARY_ORTHOLOG`**: structural support without RBH, with a bit score of at least 0.5 of the best forward hit for that query and species.
+  * **`CO_ORTHOLOG_PARALOG`**: structural support but a lower relative bit score, or any non-self candidate in the query's own species, which is a paralog of the query by definition.
+  * **`NO_STRUCTURAL_SUPPORT`**: no Foldseek hit to the query at E ≤ 1e-3. These candidates are excluded from the Final Structural Orthologs.
 
-* **Phylogenetic Validation** – IQ-TREE phylogenies are generated for the final ortholog set and included in the interactive HTML report as supporting evolutionary evidence. These trees are intended for **validation and visualization only** and are **not** used for ortholog inference or candidate filtering.
+  These labels describe the strength of the combined evidence and are not inferences of evolutionary relationship. They do not replace gene-tree/species-tree reconciliation or synteny analysis where stronger claims are needed.
 
+* **Report columns**: `final_orthology_evidence_report.csv` contains, in order, `target`, `esm2_cosine_sim`, `struct_score`, `orthology_confidence_score`, `is_rbh`, `is_self_hit`, `classification`, followed by `qid`, `species`, `fwd_bits`, `fwd_evalue` and `rel_bits`.
 
+* **Phylogenetic Validation**: IQ-TREE gene trees are built from the pooled query and candidate sequences of each query and are included in the HTML report. They are for **visualisation and validation only** and are **not** used for ortholog inference, filtering or the confidence score.
+
+### Interpretation notes
+
+* The pipeline is tuned for specificity. A candidate that fails a filter should not be read as evidence that the gene is absent from a species (incomplete gene models, assembly gaps and database coverage all produce false negatives).
+* ESM-2 similarity from the 8M-parameter model, mean-pooled, was high for unrelated proteins in our controls (null 99th percentile 0.986) and should not be used for filtering.
+* Report the software versions, database releases and thresholds used with your results.
+
+---
 
 # Citation & License
 ## License
@@ -143,8 +160,7 @@ This pipeline is open-source and released under the MIT License. Third-party dep
 
 ## Citation
 
-If you use TrueOrtho in your research, please cite:Sharaf, A., & Voolstra, C. R. (2025). SequAna-Ukon/TrueOrtho (Version 2.0.0). Zenodo. https://doi.org/10.5281/zenodo.17867442
-
+If you use TrueOrtho in your research, please cite the manuscript [in preparation] and the software release you used: Sharaf, A., & Voolstra, C. R. ([2026]). SequAna-Ukon/TrueOrtho (Version 2.1). Zenodo. 
 
 - Supported by the Sequencing Analysis (SequAna) Core Facility at the University of Konstanz (biologie.uni-konstanz.de/sequana).
 
