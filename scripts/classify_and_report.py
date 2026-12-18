@@ -12,11 +12,11 @@ SUFFIXES = ("_fwd.m8", "_recip.m8", "_esm_sim.csv")
 KEY = ["qid", "species", "target"]
 OUT_COLS = [
     "target", "esm2_cosine_sim", "struct_score", "orthology_confidence_score",
-    "is_rbh", "is_self_hit", "classification",
+    "is_top_match", "is_self_hit", "classification",          # CHANGED: is_rbh -> is_top_match
     "qid", "species", "fwd_bits", "fwd_evalue", "rel_bits",
 ]
-W_STRUCT = 0.60   # CHANGED: weight of the normalised Foldseek score
-W_RBH = 0.40      # CHANGED: weight of strict reciprocal-best-hit status
+W_STRUCT = 0.60   # weight of the normalised Foldseek score
+W_TOP = 0.40      # CHANGED: weight of top-match status (highest-scoring candidate of a species)
 
 
 def extract_qid(filepath):
@@ -26,7 +26,7 @@ def extract_qid(filepath):
 
 
 def extract_species(filepath):
-    """Species from '<qid>_vs_<sp>_fwd.m8' / '_recip.m8' / '_esm_sim.csv'."""
+    """Species from '<qid>_vs_<sp>_fwd.m8' / '_esm_sim.csv'."""
     base = os.path.basename(filepath)
     if "_vs_" not in base:
         return "NA"
@@ -65,10 +65,13 @@ def prep_m8(df, max_evalue):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Classify orthologs across all samples.")
-    parser.add_argument("--forward-m8", nargs="+", required=True, help="Forward Foldseek m8 file(s)")
-    parser.add_argument("--recip-m8", nargs="+", required=True, help="Reciprocal Foldseek m8 file(s)")
-    parser.add_argument("--esm-csv", nargs="+", required=True, help="ESM-2 similarity CSV(s); reported, not used as a filter")
+    parser = argparse.ArgumentParser(description="Classify candidate orthologs by structural similarity to the query.")
+    parser.add_argument("--forward-m8", nargs="+", required=True,
+                        help="Foldseek m8 file(s): query vs the domain-screened candidates of each species")
+    parser.add_argument("--recip-m8", nargs="*", default=[],
+                        help="Accepted for workflow compatibility; not used (no reciprocal test is performed)")  # CHANGED
+    parser.add_argument("--esm-csv", nargs="+", required=True,
+                        help="ESM-2 similarity CSV(s); reported, not used as a filter")
     parser.add_argument("--treefile", nargs="*", default=[], help="IQ-TREE newick file(s), one per query")
     parser.add_argument("--out-report", default="final_orthology_evidence_report.csv")
     parser.add_argument("--out-plot-prefix", default="orthology_evidence_plot")
@@ -76,10 +79,10 @@ def main():
     parser.add_argument("--max-evalue", type=float, default=1e-3,
                         help="Foldseek E-value cutoff defining structural support")
     parser.add_argument("--secondary-rel-bits", type=float, default=0.5,
-                        help="Minimum bit score relative to the best forward hit for SECONDARY tier")
+                        help="Minimum bit score relative to the best candidate of the species for SECONDARY tier")
     args = parser.parse_args()
 
-    # 1. Forward Foldseek hits (structural support = hit at E <= max_evalue)
+    # 1. Foldseek hits of the query against the candidates (structural support = hit at E <= max_evalue)
     df_fs = prep_m8(load_and_concat(args.forward_m8, sep="\t", names=M8_COLS), args.max_evalue)
     for c in ("struct_score", "rel_bits"):
         if c not in df_fs.columns:
@@ -109,22 +112,10 @@ def main():
     # Species in which each query's own sequence was found: non-self candidates there are paralogs of the query
     self_species = {(qid, sp) for (qid, sp, _t) in self_keys}
 
-    # 2. Strict RBH: candidate is the query's best forward hit AND the query is the candidate's best reverse hit.
-    #    Evaluated within the domain-screened candidate set only.
-    df_recip = prep_m8(load_and_concat(args.recip_m8, sep="\t", names=M8_COLS), args.max_evalue)
-    best_recip_map = {}
-    if not df_recip.empty:
-        rs = df_recip.sort_values(["bits", "evalue"], ascending=[False, True]).drop_duplicates(
-            ["qid", "species", "query"]
-        )
-        best_recip_map = {(r.qid, r.species, r.query): r.target for r in rs.itertuples(index=False)}
-    rbh_keys = {
-        (qid, sp, cand)
-        for (qid, sp, qry), cand in best_fwd_map.items()
-        if best_recip_map.get((qid, sp, cand)) == qry
-    }
+    # CHANGED: top match = highest-scoring Foldseek candidate of a species. This is NOT a reciprocal best hit.
+    top_keys = {(qid, sp, cand) for (qid, sp, _qry), cand in best_fwd_map.items()}
 
-    # 3. ESM-2 cosine similarities (reported only)
+    # 2. ESM-2 cosine similarities (reported only)
     df_esm = load_and_concat(args.esm_csv, sep=",")
     if not df_esm.empty and "target" in df_esm.columns:
         df_esm["target"] = df_esm["target"].astype(str).str.split().str[0]
@@ -132,7 +123,7 @@ def main():
     else:
         df_esm = pd.DataFrame(columns=KEY + ["esm2_cosine_sim"])
 
-    # 4. Merge and classify
+    # 3. Merge and classify
     df_final = pd.merge(df_esm, fs_per_target, on=KEY, how="outer")
 
     if df_final.empty:
@@ -144,14 +135,12 @@ def main():
             df_final[c] = pd.to_numeric(df_final[c], errors="coerce").fillna(0.0)
 
         triples = list(zip(df_final["qid"], df_final["species"], df_final["target"]))
-        df_final["is_rbh"] = ["YES" if t in rbh_keys else "NO" for t in triples]
+        df_final["is_top_match"] = ["YES" if t in top_keys else "NO" for t in triples]
         df_final["is_self_hit"] = [t in self_keys for t in triples]
 
-        # CHANGED: ESM-2 and the constant offset are removed from the score.
-        # Candidates without Foldseek support score 0 by design.
         df_final["orthology_confidence_score"] = (
             W_STRUCT * df_final["struct_score"]
-            + W_RBH * (df_final["is_rbh"] == "YES").astype(float)
+            + W_TOP * (df_final["is_top_match"] == "YES").astype(float)
         ).round(4)
 
         def classify(row):
@@ -162,10 +151,10 @@ def main():
             # Non-self candidates in the query's own species are paralogs of the query by definition
             if (row["qid"], row["species"]) in self_species:
                 return "CO_ORTHOLOG_PARALOG"
-            if row["is_rbh"] == "YES":          # CHANGED: no ESM-2 threshold
-                return "PRIMARY_TRUE_ORTHOLOG"
+            if row["is_top_match"] == "YES":
+                return "PRIMARY_TOP_MATCH"          # CHANGED (was PRIMARY_TRUE_ORTHOLOG)
             if row["rel_bits"] >= args.secondary_rel_bits:
-                return "SECONDARY_ORTHOLOG"
+                return "SECONDARY_MATCH"            # CHANGED (was SECONDARY_ORTHOLOG)
             return "CO_ORTHOLOG_PARALOG"
 
         df_final["classification"] = df_final.apply(classify, axis=1)
@@ -174,7 +163,7 @@ def main():
     # Columns 1-7 keep their original positions; extras are appended at the end.
     candidates.to_csv(args.out_report, index=False)
 
-    # 5. Per-query scatter plots
+    # 4. Per-query scatter plots
     unique_qids = sorted(candidates["qid"].unique()) if not candidates.empty else []
     for qid in unique_qids:
         sub = candidates[candidates["qid"] == qid]
@@ -183,21 +172,21 @@ def main():
         plt.figure(figsize=(9, 6))
         scatter = plt.scatter(sub["esm2_cosine_sim"], sub["struct_score"],
                               c=sub["orthology_confidence_score"], cmap="viridis", s=140, edgecolors="k",
-                              vmin=0.0, vmax=1.0)   # CHANGED: fixed colour scale so plots are comparable
-        plt.colorbar(scatter, label="Orthology Confidence Score")
+                              vmin=0.0, vmax=1.0)
+        plt.colorbar(scatter, label="Confidence Score (within query)")
         for _, r in sub.iterrows():
-            label = f"{r['target']} ({'RBH' if r['is_rbh'] == 'YES' else 'No-RBH'})"
+            label = f"{r['target']} ({'Top match' if r['is_top_match'] == 'YES' else 'Lower'})"
             plt.annotate(label, (r["esm2_cosine_sim"], r["struct_score"]),
                          textcoords="offset points", xytext=(6, 6), fontsize=8)
         plt.xlabel("ESM-2 Cosine Similarity (reported, not used as a filter)")
         plt.ylabel("Foldseek ProstT5 Structure Score")
-        plt.title(f"Orthology Evidence Mapping — {qid}")
+        plt.title(f"Structural Evidence Mapping — {qid}")
         plt.grid(True, linestyle="--", alpha=0.5)
         plt.tight_layout()
         plt.savefig(out_path, dpi=300)
         plt.close()
 
-    # 6. Per-query tree plots (annotation restricted to the matching query)
+    # 5. Per-query tree plots (annotation restricted to the matching query)
     for tf in args.treefile:
         query_name = os.path.basename(tf)
         if query_name.endswith("_iqtree.treefile"):
@@ -229,7 +218,7 @@ def main():
             fig = plt.figure(figsize=(12, 7), dpi=300)
             axes = fig.add_subplot(1, 1, 1)
             Phylo.draw(tree_obj, axes=axes, do_show=False)
-            plt.title(f"IQ-TREE Annotated Orthology Classification — {query_name}")
+            plt.title(f"IQ-TREE Annotated Candidate Classification — {query_name}")
             plt.tight_layout()
             plt.savefig(out_path, dpi=300)
             plt.close()
