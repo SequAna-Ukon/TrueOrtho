@@ -4,7 +4,6 @@ process GENERATE_SUMMARY_REPORT {
 
     input:
     path forward_m8
-    path recip_m8
     path esm_csv
     path treefile
     path homology_hits_lists
@@ -31,13 +30,12 @@ process GENERATE_SUMMARY_REPORT {
     export FC_CACHEDIR="/tmp/fontconfig_${params.outdir}"
     mkdir -p "\$MPLCONFIGDIR" "\$FC_CACHEDIR"
 
-    echo "[INFO] Running Python orthology classification script..."
+    echo "[INFO] Running Python classification script..."
 
     # 1. Execute classification 
 
     python ${script_file} \
         --forward-m8 *_fwd.m8 \
-        --recip-m8 *_recip.m8 \
         --esm-csv *_esm_sim.csv \
         --treefile *.treefile \
         --out-report "final_orthology_evidence_report.csv" \
@@ -65,7 +63,7 @@ process GENERATE_SUMMARY_REPORT {
             # 1. Initial Homology Hits
             hits_count=\$(wc -l < "\$hits_file" 2>/dev/null || echo "0")
 
-            # 2. Reciprocal / EggNOG Orthologs
+            # 2. EggNOG Orthologs
             ortho_file="\${query}_\${species}_orthologs.fa"
             ortho_count=0
             if [ -f "\$ortho_file" ] && [ -s "\$ortho_file" ]; then
@@ -79,16 +77,14 @@ process GENERATE_SUMMARY_REPORT {
                 domain_count=\$(seqkit seq --name --only-id "\$final_file" | wc -l 2>/dev/null || echo "0")
             fi
 
-            # 4. Final Structural True Orthologs
+            # 4. Final Structural Orthologs
             #
-            # NOTE (fix): final_orthology_evidence_report.csv columns are:
+            # final_orthology_evidence_report.csv columns are:
             #   1:target 2:esm2_cosine_sim 3:struct_score 4:orthology_confidence_score
-            #   5:is_rbh 6:is_self_hit 7:classification
-            # classification is column 7, not 6 (it shifted when is_self_hit was added
-            # to classify_and_report.py). Also, self-hits (a query found against its
-            # own source species) are trivially the highest-confidence ortholog case,
-            # not a failure case, so SELF_HIT rows now count toward the final total
-            # alongside PRIMARY/SECONDARY/CO_ORTHOLOG classes.
+            #   5:is_top_match 6:is_self_hit 7:classification
+            # (qid, species and further columns follow after column 7.)
+            # Candidates with Foldseek support are counted: SELF_HIT_QUERY_SPECIES, PRIMARY_TOP_MATCH,
+            # SECONDARY_MATCH and CO_ORTHOLOG_PARALOG. NO_STRUCTURAL_SUPPORT rows are not counted.
             final_struct_count=0
             if [ -f "final_orthology_evidence_report.csv" ] && [ -f "\$final_file" ]; then
                 seqkit seq --name --only-id "\$final_file" > "sample_ids.tmp"
@@ -177,7 +173,7 @@ EOF
             cat >> summary_report.html << EOF
         <div class="img-card">
             <h3>Query: \$scatter_query</h3>
-            <img src="data:image/png;base64,\${scatter_b64}" alt="Orthology Evidence Scatter Plot for \$scatter_query" />
+            <img src="data:image/png;base64,\${scatter_b64}" alt="Structural Evidence Scatter Plot for \$scatter_query" />
         </div>
 EOF
         done
@@ -243,7 +239,7 @@ EOF
                <strong>EggNOG Orthologs:</strong> <span class="count">\$ortho_count</span> | 
                <strong>Domain Screened:</strong> <span class="count">\$domain_count</span></p>
 
-            <h4>Verified Orthologs with Structural Evidence & Domain Annotations:</h4>
+            <h4>Domain-Screened Candidates with Structural Evidence & Domain Annotations:</h4>
 EOF
 
             if [ -f "final_orthology_evidence_report.csv" ] && [ -s "final_orthology_evidence_report.csv" ]; then
@@ -255,7 +251,7 @@ EOF
                         <th>ESM-2 Cosine Sim</th>
                         <th>Foldseek Score</th>
                         <th>Confidence Score</th>
-                        <th>RBH</th>
+                        <th>Top match</th>
                         <th>Annotated Domains</th>
                         <th>Classification</th>
                     </tr>
@@ -295,7 +291,7 @@ EOF
                     esm = \$2;
                     struct = \$3;
                     conf = \$4;
-                    rbh = \$5;
+                    top = \$5;
                     class = \$7;
 
                     gsub(/\r/, "", class);
@@ -312,7 +308,7 @@ EOF
                           "<td>" esm "</td>" \
                           "<td>" struct "</td>" \
                           "<td><b>" conf "</b></td>" \
-                          "<td>" rbh "</td>" \
+                          "<td>" top "</td>" \
                           "<td><span class=\\"domains\\">" target_doms "</span></td>" \
                           "<td><span class=\\"badge " badge_class "\\">" class "</span></td>" \
                           "</tr>";
