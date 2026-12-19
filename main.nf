@@ -67,7 +67,7 @@ workflow {
         db_results.egg_dir
     )
 
-    // 5. Domain Scan & Domain Architecture Validation (HMMER)
+    // 5. Domain Scan & Domain Validation (HMMER)
     domain_input_ch = ortholog_results.orthologs_fa
         .filter { q, fa, sp -> fa.size() > 0 }
         .map { q, fa, sp -> tuple(q.simpleName, sp, q, fa) }
@@ -93,17 +93,15 @@ workflow {
         .map { qid, sp, q_file, fa -> tuple(qid, q_file, sp, fa ?: no_file_placeholder) }
         .groupTuple(by: [0, 1])
 
-    // 7. Structural, Embedding, and Phylogenetic Analysis
-
+    // 7. Structural and Phylogenetic Analysis (Foldseek against the query, ESM-2, IQ-TREE)
     struct_results = STRUCTURAL_ORTHOLOGY_EVAL(
         struct_input_ch,
         db_results.prostt5_dir
     )
 
-    // 8. Integrated Classification & HTML Report Generation
+    // 8. Classification & HTML Report Generation
     GENERATE_SUMMARY_REPORT(
         struct_results.forward_m8.collect().ifEmpty([]),
-        struct_results.recip_m8.collect().ifEmpty([]),
         struct_results.esm_csv.collect().ifEmpty([]),
         struct_results.treefile.collect().ifEmpty([]),
         homology_results.hits_list.collect().ifEmpty([]),
