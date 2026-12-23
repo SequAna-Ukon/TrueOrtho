@@ -42,7 +42,8 @@ process STRUCTURAL_ORTHOLOGY_EVAL {
             echo "target,esm2_cosine_sim" > "${qid}_vs_\${sp}_esm_sim.csv"
         else
             mkdir -p "tmp_fs_\${sp}" "foldseek_db_\${sp}" "foldseek_out_\${sp}"
-
+            unset LD_LIBRARY_PATH
+            unset LD_PRELOAD
             foldseek createdb query_fa.fa "foldseek_db_\${sp}/queryDB" --prostt5-model ${prostt5_model} --threads ${task.cpus}
             foldseek createdb "candidates_\${sp}.fa" "foldseek_db_\${sp}/targetDB" --prostt5-model ${prostt5_model} --threads ${task.cpus}
 
